@@ -73,6 +73,23 @@ The versioned, **unencrypted** `%LOCALAPPDATA%\Link\library.json` stores all col
 
 Save changes explicitly. Back up the JSON file with Link closed, especially before removing data. Writes use a pending file and rename. Invalid or incompatible data blocks editing rather than overwriting it. Restore a backup, or move the damaged file aside and restart. Limits: 16 MiB total JSON, 100 collections, 5,000 nodes and 20,000 links per collection, 64 KiB of note text per node.
 
+## WinUI 3 preview
+
+The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
+and Worksets under `%LOCALAPPDATA%\Rusty\Link.WinUI`. The release downloads
+still use the original interface; some features and shortcuts differ.
+
+From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+for MSVC, Visual C++ tools and the Windows SDK:
+
+```powershell
+dotnet build .\winui\RustyLink.csproj -c Release -r win-x64
+cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
+```
+
+Open `RustyLink.exe` in the build output. Keep `rusty-link-engine.exe` and
+the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
 ## Build and test
 
 On Windows use stable Rust, MSVC and the Windows SDK including the resource compiler. The UI source is vendored under `ui`. No extra service is required.
