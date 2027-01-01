@@ -117,7 +117,7 @@ impl State {
             .truncate(false)
             .open(dir.join("graph.lock"))?;
         lock.try_lock()
-            .context("Close the other Link preview before opening this library.")?;
+            .context("Close the other Link window before opening this library.")?;
         let path = dir.join("library.json");
         let library = Library::load(&path)
             .context("Cannot read library.json. Restore a valid backup before editing.")?;

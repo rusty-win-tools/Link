@@ -13,11 +13,12 @@ public sealed partial class MainWindow
     private async Task<bool> EditAsync(string title, StackPanel fields, Func<object> request, string accept = "Save", Action? skip = null)
     {
         if (hostClosing || hostDialog) return false;
-        var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var error = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false, IsOpen = false };
         fields.Children.Add(error);
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = title, PrimaryButtonText = accept, CloseButtonText = "Cancel",
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = title,
+            PrimaryButtonText = accept, CloseButtonText = "Cancel",
             SecondaryButtonText = skip == null ? "" : "Skip",
             Content = new ScrollViewer { MaxHeight = Math.Max(220, Root.ActualHeight - 230), Content = fields }
         };
@@ -28,7 +29,12 @@ public sealed partial class MainWindow
             saving = true;
             dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
             try { await GraphCommandAsync(request()); saved = true; }
-            catch (Exception ex) { error.Text = ex.Message; }
+            catch (Exception ex)
+            {
+                error.Message = ex.Message;
+                error.IsOpen = true;
+                error.StartBringIntoView();
+            }
             finally
             {
                 saving = false;
@@ -97,7 +103,7 @@ public sealed partial class MainWindow
         kind.SelectedIndex = Math.Max(0, Array.IndexOf(options, Value("kind")));
         var name = new TextBox { Header = "Title", Text = Value("title"), PlaceholderText = "Leave blank to use the reference or first line", MaxLength = 320 };
         var location = new TextBox { Header = "Location", Text = Value("location"), MaxLength = 8192, IsSpellCheckEnabled = false };
-        var page = new TextBox { Header = "PDF page", Text = item is null ? "1" : Value("number"), MaxLength = 6 };
+        var page = new TextBox { Header = "PDF page", Text = item is null ? "1" : Value("number"), MaxLength = 6, Width = 110 };
         var notes = new TextBox
         {
             Header = "Notes", AcceptsReturn = true, Text = Value("notes"), MinHeight = 100, MaxHeight = 200,
@@ -109,7 +115,7 @@ public sealed partial class MainWindow
             Text = item is JsonElement n ? string.Join(", ", n.GetProperty("tags").EnumerateArray().Select(t => t.ToString())) : ""
         };
         var relation = new TextBox { Header = $"Relationship from #{source}", Text = "Related to", MaxLength = 96 };
-        var pickError = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var pickError = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         var browse = ActionButton("Browse…", async () =>
         {
             var selected = kind.SelectedItem as string;
@@ -125,16 +131,19 @@ public sealed partial class MainWindow
                 var picked = await CallAsync(new { op = "picked", location = path });
                 location.Text = S(picked, "location");
                 if (selected != "File") kind.SelectedItem = S(picked, "kind");
-                pickError.Text = "";
+                pickError.Visibility = Visibility.Collapsed;
             }
-            catch (PreviewException ex) { pickError.Text = ex.Message; }
+            catch (PreviewException ex) { pickError.Text = ex.Message; pickError.Visibility = Visibility.Visible; }
         });
+        browse.VerticalAlignment = VerticalAlignment.Bottom;
+        var path = WithAction(location, browse);
         void UpdateKind()
         {
             var selected = kind.SelectedItem as string;
             page.Visibility = ShowIf(selected == "PDF page");
-            location.Visibility = ShowIf(selected != "Note");
+            path.Visibility = ShowIf(selected != "Note");
             browse.Visibility = ShowIf(selected is "File" or "Folder" or "PDF page");
+            pickError.Visibility = Visibility.Collapsed;
             location.Header = selected switch
             {
                 "Web link" => "Full HTTP or HTTPS address",
@@ -144,11 +153,11 @@ public sealed partial class MainWindow
         }
         kind.SelectionChanged += (_, _) => UpdateKind();
         UpdateKind();
-        var fields = new StackPanel { Spacing = 8 };
+        var fields = new StackPanel { Spacing = 10 };
         if (source.HasValue) fields.Children.Add(relation);
-        foreach (var control in new FrameworkElement[] { kind, name, location, browse, pickError, page, notes, tags })
+        foreach (var control in new FrameworkElement[] { WithAction(kind, page), name, path, pickError, notes, tags })
             fields.Children.Add(control);
-        fields.Children.Add(Body("Stored locally without encryption. Don't include secrets."));
+        fields.Children.Add(Hint("Stored locally without encryption. Don’t include secrets."));
         bool saved = await EditAsync(draft != null ? $"Review reference · {step}" : item.HasValue ? "Edit node" : source.HasValue ? "New linked node" : "New node", fields,
             () => new
             {
@@ -166,7 +175,7 @@ public sealed partial class MainWindow
         var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Select a node" };
         AutomationProperties.SetName(picker, title);
         int generation = 0, pageIndex = 0;
-        var range = Caption("");
+        var range = new PageRange("");
         async Task SearchAsync(ulong selected)
         {
             int ticket = ++generation;
@@ -176,20 +185,21 @@ public sealed partial class MainWindow
             foreach (var node in data.GetProperty("items").EnumerateArray())
             {
                 ulong id = U(node, "id");
-                var option = new ComboBoxItem { Content = $"#{id}  {S(node, "title")}", Tag = id };
+                string label = $"#{id}  {S(node, "title")}";
+                var option = new ComboBoxItem { Content = label, Tag = id };
+                ToolTipService.SetToolTip(option, label);
                 picker.Items.Add(option);
                 if (id == selected) picker.SelectedItem = option;
             }
             picker.PlaceholderText = I(data, "total") == 0 ? "No matching nodes" : "Select a node";
             int start = I(data, "start");
             pageIndex = start / 100;
-            range.Text = I(data, "total") == 0 ? "No matches" : $"{start + 1}–{start + picker.Items.Count} of {I(data, "total")}";
+            range.Update(start, picker.Items.Count, I(data, "total"));
         }
         await SearchAsync(initial);
         query.TextChanged += async (_, _) => { pageIndex = 0; await GuardAsync(() => SearchAsync(0)); };
-        panel.Children.Add(query);
-        panel.Children.Add(picker);
-        panel.Children.Add(Pager(range, delta => { pageIndex = Math.Max(0, pageIndex + delta); return SearchAsync(0); }));
+        var paging = Pager(range, delta => { pageIndex = Math.Max(0, pageIndex + delta); return SearchAsync(0); });
+        panel.Children.Add(new StackPanel { Spacing = 6, Children = { query, picker, paging } });
         return picker;
     }
 
@@ -199,7 +209,12 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 10 };
         var picker = await EndpointsAsync(panel, "Find a node", focus);
         if (hostDialog || hostClosing) return;
-        var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "Map focus", Content = panel, PrimaryButtonText = "Show connections", CloseButtonText = "Cancel" };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = "Map focus", Content = panel,
+            PrimaryButtonText = "Show connections", IsPrimaryButtonEnabled = picker.SelectedItem != null, CloseButtonText = "Cancel"
+        };
+        picker.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = picker.SelectedItem != null;
         hostDialog = true;
         try
         {
@@ -233,7 +248,10 @@ public sealed partial class MainWindow
         panel.Children.Add(relation);
         if (relations.Length > 0)
         {
-            var suggestions = new ComboBox { ItemsSource = relations, PlaceholderText = "Reuse a relationship type" };
+            var suggestions = new ComboBox
+            {
+                ItemsSource = relations, PlaceholderText = "Reuse a relationship type", HorizontalAlignment = HorizontalAlignment.Stretch
+            };
             AutomationProperties.SetName(suggestions, "Reuse relationship");
             suggestions.SelectionChanged += (_, _) => relation.Text = suggestions.SelectedItem?.ToString() ?? relation.Text;
             panel.Children.Add(suggestions);
@@ -263,8 +281,9 @@ public sealed partial class MainWindow
         var panel = new StackPanel
         {
             Spacing = 8, Children = {
-                Heading("From"), Body(S(node, "location")), Heading("To"), Body(path), group,
-                Body("Only the selected replacement is checked. Run Check files afterward to verify any remapped descendants.")
+                Caption("Current location"), RustyUi.Inset(Body(S(node, "location"))),
+                Caption("Replacement"), RustyUi.Inset(Body(path)), group,
+                Hint("Only the selected replacement is checked. Run Check files afterward to verify any remapped descendants.")
             }
         };
         if (await EditAsync("Update reference?", panel, () => new
